@@ -2,10 +2,9 @@ import os, requests, time
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 CHAT_ID = os.getenv("CHAT_ID")
-DELTA_KEY = os.getenv("DELTA_API_KEY")
-DELTA_SECRET = os.getenv("DELTA_API_SECRET")
 
 BASE = "https://api.india.delta.exchange"
+CDN = "https://cdn.india.deltaex.org"
 SYMBOL = "SLVONUSD"
 
 def send_telegram(msg):
@@ -23,7 +22,6 @@ def get_price():
     try:
         r = requests.get(f"{BASE}/v2/tickers/{SYMBOL}", timeout=10)
         data = r.json()
-        print("Ticker:", data)
         if data.get("success"):
             return float(data["result"]["close"])
     except Exception as e:
@@ -31,21 +29,19 @@ def get_price():
     return None
 
 def get_candles():
-    try:
-        end = int(time.time())
-        start = end - (100 * 15 * 60)
-        r = requests.get(f"{BASE}/v2/history/candles", params={
-            "resolution": "15",
-            "symbol": SYMBOL,
-            "start": start,
-            "end": end
-        }, timeout=15)
-        data = r.json()
-        print("Candles API:", str(data)[:500])
-        if data.get("success"):
-            return data["result"]
-    except Exception as e:
-        print("Candle Error:", e)
+    end = int(time.time())
+    start = end - (100 * 15 * 60)
+    params = {"resolution": "15m", "symbol": SYMBOL, "start": start, "end": end}
+    # Try 1 - India API
+    for url in [f"{BASE}/v2/history/candles", f"{CDN}/v2/history/candles"]:
+        try:
+            r = requests.get(url, params=params, timeout=15)
+            data = r.json()
+            print(f"Candles from {url}:", str(data)[:300])
+            if data.get("success") and data.get("result"):
+                return data["result"]
+        except Exception as e:
+            print("Candle Error:", url, e)
     return []
 
 candles = get_candles()
@@ -57,17 +53,10 @@ if not candles or len(candles) < 20:
     if price:
         send_telegram(f"⚪ SILVER {SYMBOL}\nPrice: ${price}\nStatus: Data kam hai, sirf price bhej raha hu.\nCandles: {len(candles)}")
     else:
-        send_telegram(f"❌ SILVER {SYMBOL}\nDelta se price bhi nahi aa raha.\nAPI Key / India API check karo.")
-    print("Data kam hai - price wala message bhej diya")
+        send_telegram(f"❌ SILVER {SYMBOL}\nDelta se price bhi nahi aa raha.")
 else:
     closes = [float(c["close"]) for c in candles]
     last = closes[-1]
     avg20 = sum(closes[-20:]) / 20
-    if last > avg20:
-        signal = "🟢 BUY - Price Avg se upar hai"
-    elif last < avg20:
-        signal = "🔴 SELL - Price Avg se neeche hai"
-    else:
-        signal = "⚪ WAIT"
-    send_telegram(f"📊 SILVER {SYMBOL}\nPrice: ${last}\nAvg20: ${round(avg20,2)}\nSignal: {signal}")
-    print("Signal bhej diya:", signal)
+    # Entry / SL / Target - 30 Min style, chota profit jaldi exit
+   
