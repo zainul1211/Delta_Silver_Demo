@@ -5,7 +5,6 @@ CHAT_ID = os.getenv("CHAT_ID")
 API_KEY = os.getenv("DELTA_API_KEY")
 API_SECRET = os.getenv("DELTA_API_SECRET")
 
-# DEMO SERVER - Real paisa nahi lagega
 BASE = "https://cdn-ind.testnet.deltaex.org"
 SYMBOL = "SLVONUSD"
 SIZE = 1
@@ -13,51 +12,40 @@ SIZE = 1
 def send_telegram(msg):
     if not BOT_TOKEN or not CHAT_ID:
         return
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+    url = "https://api.telegram.org/bot" + BOT_TOKEN + "/sendMessage"
     try:
         requests.post(url, json={"chat_id": CHAT_ID, "text": msg}, timeout=10)
     except Exception as e:
         print("Telegram Error:", e)
 
-def sign(method, path, query="", body=""):
-    timestamp = str(int(time.time()))
-    message = method + timestamp + path + query + body
-    signature = hmac.new(API_SECRET.encode(), message.encode(), hashlib.sha256).hexdigest()
-    return timestamp, signature
+def sign(method, path, body):
+    ts = str(int(time.time()))
+    msg = method + ts + path + body
+    sig = hmac.new(API_SECRET.encode(), msg.encode(), hashlib.sha256).hexdigest()
+    return ts, sig
 
 def get_product_id():
     try:
-        r = requests.get(f"{BASE}/v2/products", timeout=15)
+        r = requests.get(BASE + "/v2/products", timeout=15)
         data = r.json()
         for p in data.get("result", []):
             if p.get("symbol") == SYMBOL:
-                print("Product ID:", p["id"])
                 return p["id"]
     except Exception as e:
         print("Product Error:", e)
     return None
 
-def place_order(product_id, side, size, price=None, order_type="market_order"):
+def place_order(pid, side, size, price=None, otype="market_order"):
     path = "/v2/orders"
-    body_dict = {
-        "product_id": product_id,
-        "size": size,
-        "side": side,
-        "order_type": order_type,
-    }
+    d = {"product_id": pid, "size": size, "side": side, "order_type": otype}
     if price:
-        body_dict["limit_price"] = str(price)
-    body = json.dumps(body_dict)
-    timestamp, signature = sign("POST", path, "", body)
-    headers = {
-        "api-key": API_KEY,
-        "timestamp": timestamp,
-        "signature": signature,
-        "Content-Type": "application/json"
-    }
+        d["limit_price"] = str(price)
+    body = json.dumps(d)
+    ts, sig = sign("POST", path, body)
+    headers = {"api-key": API_KEY, "timestamp": ts, "signature": sig, "Content-Type": "application/json"}
     try:
-        r = requests.post(f"{BASE}{path}", headers=headers, data=body, timeout=15)
-        print("Order Result:", r.status_code, r.text[:800])
+        r = requests.post(BASE + path, headers=headers, data=body, timeout=15)
+        print("Order:", r.status_code, r.text[:500])
         return r.json()
     except Exception as e:
         print("Order Error:", e)
@@ -68,45 +56,67 @@ def get_candles():
     start = end - (100 * 15 * 60)
     params = {"resolution": "15m", "symbol": SYMBOL, "start": start, "end": end}
     try:
-        r = requests.get(f"{BASE}/v2/history/candles", params=params, timeout=15)
+        r = requests.get(BASE + "/v2/history/candles", params=params, timeout=15)
         data = r.json()
-        if data.get("success") and data.get("result"):
-            return data["result"]
+        if data.get("success"):
+            return data.get("result", [])
     except Exception as e:
         print("Candle Error:", e)
     return []
 
 def get_price():
     try:
-        r = requests.get(f"{BASE}/v2/tickers/{SYMBOL}", timeout=10)
+        r = requests.get(BASE + "/v2/tickers/" + SYMBOL, timeout=10)
         data = r.json()
         if data.get("success"):
             return float(data["result"]["close"])
     except Exception as e:
         print("Price Error:", e)
-    return None
-
-# --- MAIN ---
-send_telegram("✅ TEST - Demo Bot Telegram se jud gaya")
+    return 0
 
 candles = get_candles()
 price = get_price()
-print(f"Candles: {len(candles)} Price: {price}")
+print("Candles:", len(candles), "Price:", price)
+send_telegram("TEST - Demo Bot jud gaya")
 
-if not candles or len(candles) < 20:
-    send_telegram(f"⚪ SILVER {SYMBOL}\nPrice: ${price}\nData kam hai, Trade nahi liya.")
+if len(candles) < 20:
+    send_telegram("Data kam hai, Trade nahi liya. Price: " + str(price))
 else:
-    closes = [float(c["close"]) for c in candles]
+    closes = []
+    for c in candles:
+        closes.append(float(c["close"]))
     last = closes[-1]
     avg20 = sum(closes[-20:]) / 20
+    last2 = round(last, 2)
 
     if last > avg20:
         side = "buy"
-        signal = "🟢 BUY"
+        signal = "BUY"
         sl = round(last - 0.25, 2)
         target = round(last + 0.25, 2)
     else:
         side = "sell"
-        signal = "🔴 SELL"
+        signal = "SELL"
         sl = round(last + 0.25, 2)
-        target = round(last - 0.25, 2
+        target = round(last - 0.25, 2)
+
+    msg1 = "SIGNAL MILA - DEMO\nSignal: " + signal + "\nEntry: " + str(last2) + "\nSL: " + str(sl) + "\nTarget: " + str(target)
+    send_telegram(msg1)
+
+    pid = get_product_id()
+    if not pid:
+        send_telegram("Trade Fail: Product ID nahi mila")
+    else:
+        res = place_order(pid, side, SIZE)
+        if res and res.get("success"):
+            oid = res["result"].get("id")
+            msg2 = "DEMO ORDER LAG GAYA\nSignal: " + signal + "\nSide: " + side + "\nSize: " + str(SIZE) + "\nEntry: " + str(last2) + "\nOrder ID: " + str(oid)
+            send_telegram(msg2)
+            sl_side = "sell"
+            if side == "buy":
+                sl_side = "sell"
+            else:
+                sl_side = "buy"
+            place_order(pid, sl_side, SIZE, price=str(sl), otype="stop_market_order")
+        else:
+            send_telegram("DEMO ORDER FAIL: " + str(res)[:300])
