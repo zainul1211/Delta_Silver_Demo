@@ -1,66 +1,73 @@
-import os, requests, time, hmac, hashlib, json
-BOT_TOKEN = os.environ.get("BOT_TOKEN")
-CHAT_ID = os.environ.get("CHAT_ID")
-DELTA_KEY = os.environ.get("DELTA_API_KEY")
-DELTA_SECRET = os.environ.get("DELTA_API_SECRET")
-TRADE_MODE = "DEMO" # DEMO ko LIVE mat karna jab tak tu bole nahi
+import os, requests, time
 
-def send(msg):
-    try:
-        requests.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage", json={"chat_id": CHAT_ID, "text": msg}, timeout=10)
-    except Exception as e: print(e)
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+CHAT_ID = os.getenv("CHAT_ID")
+DELTA_KEY = os.getenv("DELTA_API_KEY")
+DELTA_SECRET = os.getenv("DELTA_API_SECRET")
 
-def delta_order(side):
-    # side = buy ya sell
-    if not DELTA_KEY:
-        print("Delta Key nahi hai, order nahi lagega"); return
-    if TRADE_MODE == "DEMO":
-        print(f"DEMO ORDER: {side} SLVONUSD - asli order nahi laga, sirf test")
-        send(f"🧪 DEMO {side.upper()} SLVONUSD\nDelta Key mil gayi, par DEMO mode hai isliye asli order nahi laga")
+BASE = "https://api.india.delta.exchange"
+SYMBOL = "SLVONUSD"
+
+def send_telegram(msg):
+    if not BOT_TOKEN or not CHAT_ID:
+        print("Telegram Secrets missing")
         return
-    # LIVE wala code yaha baad me aayega
-    print("LIVE mode abhi band hai")
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+    try:
+        r = requests.post(url, json={"chat_id": CHAT_ID, "text": msg}, timeout=10)
+        print("Telegram:", r.status_code, r.text[:200])
+    except Exception as e:
+        print("Telegram Error:", e)
 
-end = int(time.time()); start = end - (300*15*60)
-url = f"https://api.india.delta.exchange/v2/history/candles?symbol=SLVONUSD&resolution=15&start={start}&end={end}"
-rows = requests.get(url, timeout=20).json().get("result", [])
-print("Candles:", len(rows))
-if len(rows) < 210: print("Data kam hai"); exit()
-closes=[float(x["close"]) for x in rows]; highs=[float(x["high"]) for x in rows]; lows=[float(x["low"]) for x in rows]
-price=closes[-1]
-def ema(data,p):
-    k=2/(p+1); out=[data[0]]
-    for v in data[1:]: out.append(v*k+out[-1]*(1-k))
-    return out
-ha_close=[(float(rows[i]["open"])+highs[i]+lows[i]+closes[i])/4 for i in range(len(rows))]
-trs=[max(highs[i]-lows[i], abs(highs[i]-closes[i-1]), abs(lows[i]-closes[i-1])) for i in range(1,len(rows))]
-trail=[0]*len(rows); pos=[0]*len(rows)
-for i in range(10,len(rows)):
-    atr=sum(trs[i-10:i])/10; nl=1.0*atr
-    if i==10: trail[i]=ha_close[i]-nl; continue
-    pt=trail[i-1]; pc=ha_close[i-1]; cc=ha_close[i]
-    if cc>pt and pc>pt: trail[i]=max(pt,cc-nl)
-    elif cc<pt and pc<pt: trail[i]=min(pt,cc+nl)
-    elif cc>pt: trail[i]=cc-nl
-    else: trail[i]=cc+nl
-    if pc<pt and cc>pt: pos[i]=1
-    elif pc>pt and cc<pt: pos[i]=-1
-    else: pos[i]=pos[i-1]
-curr,prev=pos[-1],pos[-2]
-e200=ema(closes,200)[-1]; e12=ema(closes,12); e26=ema(closes,26)
-macd=[a-b for a,b in zip(e12,e26)]; macd_now=macd[-1]; sig=ema(macd,9)[-1]
-gains=[]; losses=[]
-for i in range(1,len(closes)):
-    d=closes[i]-closes[i-1]; gains.append(max(d,0)); losses.append(max(-d,0))
-ag=sum(gains[-14:])/14; al=sum(losses[-14:])/14
-rsi=100 if al==0 else 100-(100/(1+ag/al))
-print(f"Price:{price:.2f} Pos:{curr}/{prev} EMA200:{e200:.2f} MACD:{macd_now:.2f}/{sig:.2f} RSI:{rsi:.1f} DeltaKey:{'YES' if DELTA_KEY else 'NO'}")
+def get_price():
+    try:
+        r = requests.get(f"{BASE}/v2/tickers/{SYMBOL}", timeout=10)
+        data = r.json()
+        print("Ticker:", data)
+        if data.get("success"):
+            return float(data["result"]["close"])
+    except Exception as e:
+        print("Price Error:", e)
+    return None
 
-if curr==1 and prev!=1 and price>e200 and macd_now>sig and rsi>50:
-    send(f"🟢 SILVER BUY PAKKA @ {price:.2f}\nUT(1,10)+EMA200+MACD\n15min SLVONUSD")
-    delta_order("buy")
-elif curr==-1 and prev!=-1 and price<e200 and macd_now<sig and rsi<50:
-    send(f"🔴 SILVER SELL PAKKA @ {price:.2f}\nUT(1,10)+EMA200+MACD\n15min SLVONUSD")
-    delta_order("sell")
+def get_candles():
+    try:
+        end = int(time.time())
+        start = end - (100 * 15 * 60)
+        r = requests.get(f"{BASE}/v2/history/candles", params={
+            "resolution": "15",
+            "symbol": SYMBOL,
+            "start": start,
+            "end": end
+        }, timeout=15)
+        data = r.json()
+        print("Candles API:", str(data)[:500])
+        if data.get("success"):
+            return data["result"]
+    except Exception as e:
+        print("Candle Error:", e)
+    return []
+
+candles = get_candles()
+print(f"Candles: {len(candles)}")
+price = get_price()
+print(f"Price: {price}")
+
+if not candles or len(candles) < 20:
+    if price:
+        send_telegram(f"⚪ SILVER {SYMBOL}\nPrice: ${price}\nStatus: Data kam hai, sirf price bhej raha hu.\nCandles: {len(candles)}")
+    else:
+        send_telegram(f"❌ SILVER {SYMBOL}\nDelta se price bhi nahi aa raha.\nAPI Key / India API check karo.")
+    print("Data kam hai - price wala message bhej diya")
 else:
-    print("Koi PAKKA signal nahi / Filter FAIL")
+    closes = [float(c["close"]) for c in candles]
+    last = closes[-1]
+    avg20 = sum(closes[-20:]) / 20
+    if last > avg20:
+        signal = "🟢 BUY - Price Avg se upar hai"
+    elif last < avg20:
+        signal = "🔴 SELL - Price Avg se neeche hai"
+    else:
+        signal = "⚪ WAIT"
+    send_telegram(f"📊 SILVER {SYMBOL}\nPrice: ${last}\nAvg20: ${round(avg20,2)}\nSignal: {signal}")
+    print("Signal bhej diya:", signal)
